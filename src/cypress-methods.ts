@@ -32,6 +32,7 @@ export const CYPRESS_METHODS = [
   'signupFormTest',
   'cleanupList',
   'journey',
+  'marketing',
   'markDevHost',
   'getAddress',
   'checkOutAccount',

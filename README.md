@@ -299,7 +299,8 @@ await qa.finishRun({ failed: testsFailed });
 When a wait comes back empty, the error says why as far as Proxy Mail QA can
 tell, for example that the app's email provider only sends to verified
 addresses (sandbox mode): read `error.hint`, or call `qa.checkDelivery(address)`
-at any time. Retrying won't help until the app can email any address.
+at any time. When the provider only sends to verified addresses, retrying won't
+help until the app can email any address.
 
 Mobile apps (XCUITest, Espresso, Maestro, Flutter, Detox and Appium):
 https://proxymail.qa/docs/mobile

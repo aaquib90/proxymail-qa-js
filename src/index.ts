@@ -854,7 +854,22 @@ export interface Refusal {
   site?: string | null;
 }
 
-// What reached an address, what was refused and why, without waiting.
+// New in 0.17.0: an email Cloudflare's mail servers turned away before it
+// reached Proxy Mail QA, with the sender's domain and its SPF, DKIM and DMARC
+// results.
+export interface BlockedEmail {
+  at: string;
+  // rejected (failed SPF, DKIM or DMARC), dropped, deliveryFailed or error.
+  status: string;
+  sender: string | null;
+  spf: string | null;
+  dkim: string | null;
+  dmarc: string | null;
+  error: string | null;
+}
+
+// What reached an address, what Proxy Mail QA refused or Cloudflare's mail
+// servers turned away and why, without waiting.
 export interface DeliveryStatus {
   address: string;
   created_at: string;
@@ -863,6 +878,10 @@ export interface DeliveryStatus {
   emails: number;
   last_email_at: string | null;
   refused: Refusal[];
+  // Typed from 0.17.0: what Cloudflare's mail servers turned away, newest
+  // first (up to 10), and how many in all.
+  blocked: BlockedEmail[];
+  blocked_count: number;
   hint: string;
   // New in 0.13.0: when the last email came from a platform's built-in sender.
   shared_sender?: SharedSender;
@@ -880,9 +899,12 @@ export interface SharedSender {
 }
 
 // New in 0.13.0: which case a wait that found nothing is. nothing_arrived:
-// nothing reached Proxy Mail QA (not sent, held by a sandbox or over a cap);
-// no_match: email arrived, so the app is sending, but none matched.
-// arrived_before_since, new in the next release (0.13.0 passes the value on,
+// nothing reached Proxy Mail QA (not sent, held by a sandbox, over a cap, or
+// turned away by Cloudflare's mail servers too recently to show in blocked);
+// no_match: email arrived, so the app is sending, but none matched;
+// turned_away: Proxy Mail QA refused it or Cloudflare's mail servers turned it
+// away; already_used: with unused, only one already used matched.
+// arrived_before_since, new in 0.14.0 (0.13.0 passes the value on,
 // but its type lacks it): an unused one came shortly before since, up to 2
 // minutes before it or before now when since is ahead of Proxy Mail QA's
 // clock. So since was probably set after the form was sent, or is ahead (the
@@ -1340,6 +1362,8 @@ export interface FlowChecks {
 // subject. Labels, tags and sender names come from your project's members and
 // from whoever sent the mail.
 export type JourneyPhase = 'after_signup' | 'signing_in' | 'password_reset' | 'invites' | 'ongoing';
+// phase: the steps by phase (the default). newest or oldest: every step in one list by date too (by_date). From 0.17.0.
+export type JourneyOrder = 'phase' | 'newest' | 'oldest';
 export type JourneyAgeBand = 'under-18' | '18-24' | '25-34' | '35-44' | '45-54' | '55-plus';
 
 export interface JourneyOptions {
@@ -1347,6 +1371,8 @@ export interface JourneyOptions {
   site?: string;
   // Only this phase's steps; the sentence and the counts stay whole.
   phase?: JourneyPhase;
+  // newest or oldest: every step in one list by date too (by_date), as the page's Newest first and Oldest first.
+  order?: JourneyOrder;
   // Accounts in any of these countries (ISO 3166-1 alpha-2).
   country?: string[];
   // Accounts with no country.
@@ -1374,8 +1400,17 @@ export interface JourneyStepOut {
   got: number;
   // Accounts it is counted out of; null for a section's first step outside After sign-up.
   of: number | null;
-  // One account's wait, the middle of two, or the median of three or more.
-  wait: { ms: number; kind: 'one' | 'two' | 'usual' | null; all_ms: number[]; range_ms?: [number, number]; from: string } | null;
+  // The wait before it, as the page words it: one number or a short range,
+  // saying what it was measured from ("4–5 hr after the email before"), with
+  // each account's own. From 0.17.0; before, { ms, kind, all_ms, range_ms?, from }.
+  wait: JourneyWait | null;
+  // After sign-up only: how long after signing up the accounts got it ("3–4 days after sign-up").
+  since_sign_up: { text: string; ms: number; range_ms: [number, number] } | null;
+  // When the accounts' first and newest emails of this step came.
+  first_at: string | null;
+  last_at: string | null;
+  // Sent again to an account at least 6 hours later: "Every week · 3 so far".
+  repeats: { text: string; every_ms: number; times: number } | null;
   countries: Record<string, number>;
   age_bands: Record<string, number>;
   still_due: { addresses: string[]; left_out: number; usually_after_ms: number | null };
@@ -1384,6 +1419,25 @@ export interface JourneyStepOut {
   warnings: Array<{ id: string; text: string }>;
   emails: Array<{ id: string; address: string; received_at: string }>;
   emails_left_out?: number;
+}
+
+export type JourneyWaitFrom = 'email_before' | 'sign_up' | 'account_made' | 'request';
+
+export interface JourneyWait {
+  // "4–5 hr after the email before", "4–6 sec after sign-up", "3–5 sec after asking to sign in".
+  text: string;
+  from: JourneyWaitFrom;
+  // The step every account counted got just before, by key, when it is the same one; else null.
+  after_step: string | null;
+  // The middle of the waits the text counts, and the two ends it gives: every
+  // one of up to three accounts, the middle 80% from four.
+  ms: number;
+  range_ms: [number, number];
+  // How many accounts the text counts; the others were measured from something else.
+  counted: number;
+  // Each account's own wait, shortest first (up to 50).
+  accounts: Array<{ address: string; ms: number; from: JourneyWaitFrom; after_step: string | null }>;
+  accounts_left_out?: number;
 }
 
 // A split path's filter: the journey and filter that show the path alone, with
@@ -1429,6 +1483,215 @@ export interface Journey {
     Partial<Record<'country_unknown' | 'age_unknown', { accounts: number; chosen?: boolean }>>;
   phases: Array<{ phase: JourneyPhase; name: string; started_by: string; steps: Array<JourneyStepOut | JourneySplit> }>;
   good_practice: Array<{ rule: string; name: string; checked: number; warned: number }>;
+  // With order newest or oldest: every step (of the phase asked for) by date,
+  // by its newest email or by its first. From 0.17.0.
+  order?: 'newest' | 'oldest';
+  by_date?: Array<{ key: string; kind: string; phase: JourneyPhase; at: string | null }>;
+}
+
+// New with the Marketing page: its roll-up (marketing), for a project that
+// tests Offers or Marketing, in the page's verdicts and rule words. Emails are
+// named by id, address and time, never by subject. Service names and tags
+// come from whoever sent the mail and your project's members. The answer is
+// kept to about 40,000 characters of JSON: each list keeps as many of its
+// worst rows as fit, with left_out for the rest.
+export type MarketingLookId =
+  | 'accepted_when_it_shouldnt_be'
+  | 'refused_or_failed'
+  | 'given_more_than_once'
+  | 'after_unsubscribing'
+  | 'failed_a_rule'
+  | 'likely_rejected_or_sent_to_spam'
+  | 'no_way_to_unsubscribe';
+export type MarketingTab = 'offers' | 'consent' | 'deliverability';
+
+export interface MarketingLook {
+  id: MarketingLookId;
+  words: string;
+  tone: 'danger' | 'warn';
+  // Coupons (one code in one email), accounts or emails, as the sentence says.
+  count: number;
+  // "1 coupon was accepted at checkout when it shouldn’t be. Newest: SPRING10 · Acmedeals"
+  sentence: string;
+  // The one the sentence names, chosen by the email's time. Null only from an
+  // older database that doesn't say which email has no way to unsubscribe.
+  newest: MarketingLookNewest | null;
+  tab: MarketingTab;
+  // Opens the page on its tab, filtered to it.
+  link: string;
+}
+
+// The email behind a look and when it came. The coupon looks add code,
+// sender, service and address; after_unsubscribing the address; failed_a_rule
+// the address and its newest failed rule's check and text;
+// likely_rejected_or_sent_to_spam the inbox_score, sender, service and
+// address; no_way_to_unsubscribe the sender and service.
+export interface MarketingLookNewest {
+  email_id: string;
+  received_at: string;
+  code?: string;
+  address?: string;
+  sender?: string | null;
+  service?: string;
+  check?: string;
+  text?: string;
+  inbox_score?: number;
+}
+
+export interface MarketingCouponEmail {
+  email_id: string;
+  address: string;
+  // 'plain', 'capitals' or the +tag it went to.
+  version: string;
+  received_at: string;
+  // The coupon_result verdict: "Refused at checkout on its first use, within its dates."
+  checkout: { status: 'pass' | 'warn' | 'fail' | 'skip' | 'not_tried'; text: string };
+  tried: number;
+  last_result: { result: 'accepted' | 'rejected' | 'error'; said: string | null; discount_applied: string | null; at: string; recorded: string; run_id?: string } | null;
+  // A fetch or a copy, never a result.
+  used: { how: string | null; via: string | null; at: string; times: number } | null;
+  given_again: { times: number; code: 'same' | 'different' | 'mixed'; text: string } | null;
+  needs_a_look: MarketingLookId[];
+}
+
+export interface MarketingOfferRow {
+  code: string;
+  sender: string | null;
+  service: string;
+  discount: string | null;
+  valid_until: string | null;
+  ended: boolean;
+  no_end_date: boolean;
+  newest_at: string;
+  needs_a_look: MarketingLookId[];
+  emails: number;
+  // Worst first, at most 3, as the page shows them; got_it_left_out says how many more.
+  got_it: MarketingCouponEmail[];
+  got_it_left_out?: number;
+}
+
+export interface MarketingAccountRow {
+  address: string;
+  tags: string[];
+  persona: { country: string | null; age: number | null } | null;
+  emails: number;
+  marketing_emails: number;
+  consent: {
+    // The marketing consent in the page's words, or "Not recorded yet."; never Declined.
+    text: string;
+    // What was recorded about the box and double opt-in: "box started ticked · double opt-in waiting".
+    details: string | null;
+    marketing: 'opted_in' | 'declined' | null;
+    box_prechecked: boolean | null;
+    double_opt_in: 'confirmed' | 'pending' | null;
+    recorded_at: string | null;
+    recorded: string | null;
+  };
+  // Failed or warned where the persona lives, in check_email's words; under a failure, what the place asks.
+  rules: Array<{ check: string; status: 'fail' | 'warn'; text: string; emails: number; newest_email_id: string; newest_at: string; requirement?: string }>;
+  // Why no rule shows: "No rule failed in 2 emails."
+  rules_note?: string;
+  // Beside rule lines while consent isn't recorded: "Consent rules wait until consent is recorded."
+  consent_rules_waiting?: string;
+  // Only where the persona's country has rules: "Rules that read the email’s text are being checked again for 1 email."
+  text_rules_waiting?: string;
+  unsubscribed: Array<{
+    sender: string;
+    service: string;
+    at: string;
+    until: string | null;
+    grace_seconds: number;
+    grace: string;
+    marked: string;
+    run_id?: string;
+    // "Mail after unsubscribing", "1 marketing email since, within the grace period" or "No marketing email since".
+    text: string;
+    mail_after_unsubscribing: { emails: number; newest_email_id: string; newest_at: string; after: string } | null;
+  }>;
+  after_unsubscribing: { emails: number; newest_email_id: string; newest_at: string; past_grace_period: boolean; past_deadline: boolean } | null;
+  needs_a_look: MarketingLookId[];
+}
+
+export interface MarketingSenderRow {
+  sender: string | null;
+  service: string;
+  emails: number;
+  marketing_emails: number;
+  newest_at: string;
+  // With spam checks on. Inbox scores are out of 10, where 10 is good; a band belongs to one email.
+  inbox_score?: {
+    // "Lowest 4.5 of 10 · likely rejected or sent to spam", or "No email scored yet."
+    text: string;
+    lowest: number | null;
+    average: number | null;
+    likely_spam: number;
+    may_spam: number;
+    fine: number;
+    bands: string[];
+    scored: number;
+    not_scored: number;
+    // Emails that couldn't be read: never checked, so never scored or checked again.
+    unreadable: number;
+    being_checked_again: number;
+  };
+  // Most points first, then on more emails: "−2 No DMARC policy on the sending domain · 4 of 4 scored emails".
+  lowers_it?: Array<{ id: string; text: string }>;
+  // The three lowest, as the page shows them; lowest_emails_left_out says how many more.
+  lowest_emails?: Array<{ email_id: string; address: string; received_at: string; inbox_score: number | null; band: string | null }>;
+  lowest_emails_left_out?: number;
+  unsubscribing: Array<{ check: string; status: 'fail' | 'warn'; text: string; emails: number }>;
+  unsubscribing_note?: string;
+  no_way_to_unsubscribe: number;
+  needs_a_look: MarketingLookId[];
+}
+
+// What marketing() can ask for. Both optional: with neither, the whole page.
+export interface MarketingOptions {
+  // Only this list: the answer then has showing, notes, tests, needs_a_look
+  // (which still counts every list), link and this list, with the room the
+  // whole answer has.
+  tab?: MarketingTab;
+  // At most this many rows in each list, worst first: 1 to 100. left_out
+  // counts the rows left out for it or for room.
+  limit?: number;
+}
+
+export interface Marketing {
+  // "5 coupon codes · 7 accounts · 2 senders", or, for a project that tests
+  // neither Offers nor Marketing, the sentence that says so (and only tests and link follow).
+  // With tab, only showing, notes, tests, needs_a_look, link and that list.
+  showing: string;
+  about?: string;
+  notes?: string[];
+  link: string;
+  tests: { offers: boolean; marketing: boolean; spam_checks?: boolean; require_double_opt_in?: boolean };
+  // Only what someone recorded: an empty list is not an all-clear.
+  needs_a_look?: MarketingLook[];
+  being_checked_again?: number;
+  truncated?: boolean;
+  offers?: { about: string; reuse_about: string; coupon_codes: number; coupons: number; with_result: number; rows: MarketingOfferRow[]; left_out: number; link: string };
+  consent?: {
+    about: string;
+    rules_about: string;
+    accounts: number;
+    consent_recorded: number;
+    live_accounts: number;
+    more?: string;
+    rows: MarketingAccountRow[];
+    left_out: number;
+    link: string;
+  };
+  deliverability?: {
+    about: string;
+    spam_checks_off?: string;
+    senders: number;
+    emails: number;
+    scored?: number;
+    rows: MarketingSenderRow[];
+    left_out: number;
+    turned_away: { cloudflare: number; refused: number; text: string };
+    link: string;
+  };
 }
 
 export interface AddressAllowance {
@@ -1538,6 +1801,9 @@ export interface Run {
   project?: { id: string; name: string };
   // Not in listRuns.
   events?: RunEvent[];
+  // getRun and finishRun: how many results it recorded (emails, checks and
+  // tests). At 0, status can still be passed, but nothing was checked.
+  checked?: number;
   // getRun: where the emails it checked would land (with the project's spam
   // checks on), when any was checked. lowest_inbox_score is out of 10, 10
   // being good; highest_spam_score is deprecated.
@@ -1555,9 +1821,11 @@ export interface Run {
 }
 
 // An API error. When a wait finds nothing, hint says why as far as Proxy Mail
-// QA can tell (an email provider in sandbox mode, say) and refused lists any
-// mail it turned away; both are in the message too. From 0.13.0, why says
-// which case it is and sharedSender names a platform's built-in sender.
+// QA can tell (an email provider in sandbox mode, say) and is in the message
+// too; refused lists any mail it turned away. From 0.13.0, why says which case
+// it is and, with nothing_arrived, sharedSender names a platform's built-in
+// sender. From 0.17.0, blocked lists mail Cloudflare's mail servers turned
+// away, when there is any.
 export class ProxyMailQAError extends Error {
   constructor(
     readonly status: number,
@@ -1568,6 +1836,7 @@ export class ProxyMailQAError extends Error {
     readonly help?: string,
     readonly why?: NothingArrivedCase,
     readonly sharedSender?: SharedSender,
+    readonly blocked?: BlockedEmail[],
   ) {
     super(hint ? `${message} ${hint}` : message);
     this.name = 'ProxyMailQAError';
@@ -1643,6 +1912,7 @@ export class ProxyMailQA {
       help?: string;
       why?: NothingArrivedCase;
       shared_sender?: SharedSender;
+      blocked?: BlockedEmail[];
     };
     if (!response.ok) {
       throw new ProxyMailQAError(
@@ -1654,6 +1924,7 @@ export class ProxyMailQA {
         payload.help,
         payload.why,
         payload.shared_sender,
+        payload.blocked,
       );
     }
     return payload as T;
@@ -1819,13 +2090,15 @@ export class ProxyMailQA {
 
   // Adds a site to the project's list: a host or a page's address on it, such
   // as staging.example.com or localhost:3000, with its environment. Only a
-  // host that doesn't look live (a local server, or a host with a test word
-  // in it such as staging, dev or qa, never the environment production): a
-  // live-looking one is refused (403) with a link for a person to add it in
-  // the app, where they confirm it's a test site. No *. On a project where
-  // only leads change sites and your key's creator isn't one, it's a request
-  // to the leads instead: status 'requested'. Chrome's access to the site is
-  // still each person's to give, from the extension's popup.
+  // host that doesn't look live (a local server, a host with a test word such
+  // as staging, dev or qa in its name, not just its ending, so
+  // staging.acme.com but not acme.dev, or a development address on Replit,
+  // GitHub Codespaces, Firebase Studio or Clerk; never the environment
+  // production): a live-looking one is refused (403) with a link for a person
+  // to add it in the app, where they confirm it's a test site. No *. On a
+  // project where only leads change sites and your key's creator isn't one,
+  // it's a request to the leads instead: status 'requested'. Chrome's access
+  // to the site is still each person's to give, from the extension's popup.
   addSite(site: string, environment: string) {
     return this.request<SiteAdded>('POST', '/project/sites', { site, environment });
   }
@@ -2034,6 +2307,7 @@ export class ProxyMailQA {
     };
     put('site', o.site);
     put('phase', o.phase);
+    put('order', o.order);
     put('country', list(o.country));
     put('country_unknown', o.countryUnknown || o.country_unknown ? '1' : null);
     put('age', list(o.age));
@@ -2044,6 +2318,19 @@ export class ProxyMailQA {
     put('not_got_step', list(o.notGotStep ?? o.not_got_step));
     const query = q.toString();
     return this.request<Journey>('GET', `/journeys${query ? `?${query}` : ''}`);
+  }
+
+  // The project's Marketing page in one answer, for a project that tests
+  // Offers or Marketing: what needs a look, then each coupon code, account
+  // and sender worst first (new with the Marketing page). tab gives only that
+  // list, with the whole answer's room; limit keeps at most that many rows in
+  // each list (1 to 100).
+  marketing(options: MarketingOptions = {}) {
+    const q = new URLSearchParams();
+    if (options.tab) q.set('tab', options.tab);
+    if (options.limit !== undefined) q.set('limit', String(options.limit));
+    const query = q.toString();
+    return this.request<Marketing>('GET', `/marketing${query ? `?${query}` : ''}`);
   }
 
   markDevHost(host: string) {
@@ -2423,8 +2710,8 @@ export class ProxyMailQA {
     return this.request<Offers>('GET', `/addresses/${encodeURIComponent(address)}/offers`);
   }
 
-  // What reached the address and what was refused, without waiting: for when
-  // a wait comes back empty.
+  // What reached the address, what Proxy Mail QA refused and what Cloudflare's
+  // mail servers turned away, without waiting: for when a wait comes back empty.
   checkDelivery(address: string) {
     return this.request<DeliveryStatus>('GET', `/addresses/${encodeURIComponent(address)}/delivery`);
   }

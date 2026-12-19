@@ -4,9 +4,11 @@ import { describe, expect, expectTypeOf, it, vi } from 'vitest';
 import {
   ProxyMailQA,
   ProxyMailQAError,
+  type BlockedEmail,
   type ChangeRequest,
   type CustomField,
   type CustomFieldValue,
+  type DeliveryStatus,
   type ReadyMadeIdsFrom,
   type ReadyMadeSection,
   type ReadyMadeValue,
@@ -232,6 +234,25 @@ describe('ProxyMailQA', () => {
     expect(missing.fetch).toHaveBeenCalledTimes(1);
   });
 
+  it('carries what Cloudflare’s mail servers turned away when a wait’s 404 lists any, and nothing when it doesn’t', async () => {
+    const blocked = [{ at: '2026-12-18T09:30:00Z', status: 'rejected', sender: 'acme.example', spf: 'fail', dkim: 'none', dmarc: 'fail', error: null }];
+    const notFound = (body: Record<string, unknown>) =>
+      Response.json({ error: 'not_found', message: 'No code arrived at a@mailclub.dev within 0 seconds.', refused: [], ...body }, { status: 404 });
+    const { fetch, qa } = client([
+      notFound({ hint: 'Cloudflare’s mail servers turned away an email for this address before it reached Proxy Mail QA.', why: 'turned_away', blocked }),
+      notFound({ hint: 'Nothing has reached this address yet.', why: 'nothing_arrived' }),
+    ]);
+    const turnedAway = (await qa.waitForCode('a@mailclub.dev', { timeout: 0 }).catch((e: unknown) => e)) as ProxyMailQAError;
+    expect(turnedAway).toMatchObject({ status: 404, why: 'turned_away', refused: [], blocked });
+    expectTypeOf(turnedAway.blocked).toEqualTypeOf<BlockedEmail[] | undefined>();
+    const nothing = (await qa.waitForCode('a@mailclub.dev', { timeout: 0 }).catch((e: unknown) => e)) as ProxyMailQAError;
+    expect(nothing).toMatchObject({ status: 404, why: 'nothing_arrived', refused: [] });
+    expect(nothing.blocked).toBeUndefined();
+    expect(fetch).toHaveBeenCalledTimes(2);
+    // The address check lists it too, typed from 0.17.0.
+    expectTypeOf<DeliveryStatus['blocked']>().toEqualTypeOf<BlockedEmail[]>();
+  });
+
   it('finds addresses with filters', async () => {
     const { fetch, qa } = client([Response.json([]), Response.json([])]);
     await qa.listAddresses();
@@ -294,6 +315,36 @@ describe('ProxyMailQA', () => {
     });
     await qa.journey();
     expect(String(fetch.mock.calls[1]![0])).toBe('https://api.test/v1/journeys');
+  });
+
+  it('asks for every step by date with order', async () => {
+    const { fetch, qa } = client([Response.json({}), Response.json({})]);
+    await qa.journey({ site: 'staging.example.com', order: 'newest' });
+    expect(String(fetch.mock.calls[0]![0])).toBe('https://api.test/v1/journeys?site=staging.example.com&order=newest');
+    await qa.journey({ order: 'oldest', phase: 'ongoing' });
+    expect(String(fetch.mock.calls[1]![0])).toBe('https://api.test/v1/journeys?phase=ongoing&order=oldest');
+  });
+
+  it('reads the Marketing page’s roll-up', async () => {
+    const answer = { showing: '5 coupon codes · 7 accounts · 2 senders', tests: { offers: true, marketing: true }, link: 'https://app.test/p/1/marketing', needs_a_look: [] };
+    const { fetch, qa } = client([Response.json(answer)]);
+    expect(await qa.marketing()).toEqual(answer);
+    expect(String(fetch.mock.calls[0]![0])).toBe('https://api.test/v1/marketing');
+    expect((fetch.mock.calls[0]![1] as RequestInit).method).toBe('GET');
+  });
+
+  it('asks the Marketing page for one tab and fewer rows only when told to', async () => {
+    const { fetch, qa } = client([Response.json({}), Response.json({}), Response.json({}), Response.json({})]);
+    await qa.marketing({ tab: 'consent', limit: 5 });
+    await qa.marketing({ tab: 'deliverability' });
+    await qa.marketing({ limit: 100 });
+    await qa.marketing({});
+    expect(fetch.mock.calls.map((c) => String(c[0]))).toEqual([
+      'https://api.test/v1/marketing?tab=consent&limit=5',
+      'https://api.test/v1/marketing?tab=deliverability',
+      'https://api.test/v1/marketing?limit=100',
+      'https://api.test/v1/marketing',
+    ]);
   });
 
   it('takes a split path’s filter back as it is, and builds the same address as the page’s names', async () => {
