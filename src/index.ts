@@ -928,7 +928,9 @@ export interface Variants {
 }
 
 export interface WaitOptions {
-  // Seconds to wait in total (default 30). Longer waits repeat the request.
+  // Seconds to wait in total: 30, or 600 for a coupon. Longer waits repeat
+  // the request from the same since; give a later email in a series, such as
+  // a welcome series' second, 600.
   timeout?: number;
   // Only match email from this service, by name or domain.
   service?: string;
@@ -1857,6 +1859,9 @@ function countQuery(options: CountOptions, extra: Record<string, string> = {}) {
 }
 
 const MAX_WAIT_SECONDS = 30;
+// A coupon's wait when no timeout is given: offers often take minutes. The
+// Cypress commands (cypress.ts) give its task as long.
+const COUPON_WAIT_SECONDS = 600;
 
 export class ProxyMailQA {
   // Private at run time too, so console.log, util.inspect or JSON.stringify
@@ -2532,10 +2537,11 @@ export class ProxyMailQA {
   // none arrives in time.
   // The newest sign-in or verification code; with type: 'coupon', the
   // newest coupon or promo code, with its discount and valid-until date when
-  // the email states them. Offers often come minutes later: give a longer
-  // timeout (it repeats the request).
+  // the email states them. Offers often come minutes later, so a coupon waits
+  // up to 10 minutes unless you give a timeout (it repeats the request).
   waitForCode(address: string, options: WaitOptions & { type?: CodeType } = {}) {
-    return this.wait(address, 'code', options, options.type && options.type !== 'otp' ? options.type : '');
+    const timeout = options.timeout ?? (options.type === 'coupon' ? COUPON_WAIT_SECONDS : MAX_WAIT_SECONDS);
+    return this.wait(address, 'code', { ...options, timeout }, options.type && options.type !== 'otp' ? options.type : '');
   }
 
   // Waits for a verify, magic sign-in, invite or reset link. When an email has

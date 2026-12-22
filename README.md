@@ -276,9 +276,10 @@ await qa.withAccount(
   },
 );
 
-// Offers: wait for the coupon (offers can take minutes), apply it at
-// checkout on staging with test payments, then record what the app said.
-const coupon = await qa.waitForCode(address, { type: 'coupon', timeout: 600 });
+// Offers: wait for the coupon (up to 10 minutes, as offers can take minutes),
+// apply it at checkout on staging with test payments, then record what the
+// app said.
+const coupon = await qa.waitForCode(address, { type: 'coupon' });
 await qa.recordCouponResult(address, 'accepted', { code: coupon.value });
 
 // Unsubscribing: after the test unsubscribes in the app (Proxy Mail

@@ -43,14 +43,17 @@ interface CyGlobal {
 }
 
 const WAITS = new Set<string>(['waitForCode', 'waitForLink', 'expectNoEmail']);
+// The client's own defaults: 30 seconds, or 10 minutes for a coupon.
 const DEFAULT_WAIT = 30;
+const COUPON_WAIT = 600;
 
 // Cypress gives up on a task after 60 seconds; a wait can hold for its
 // timeout, so give it that and a margin.
 export function taskTimeout(method: string, args: unknown[]) {
   if (!WAITS.has(method)) return undefined;
-  const options = args[1] as { timeout?: number } | undefined;
-  return ((options?.timeout ?? DEFAULT_WAIT) + 30) * 1000;
+  const options = args[1] as { timeout?: number; type?: unknown } | undefined;
+  const wait = options?.timeout ?? (method === 'waitForCode' && options?.type === 'coupon' ? COUPON_WAIT : DEFAULT_WAIT);
+  return (wait + 30) * 1000;
 }
 
 // Builds cy.proxymail from Cypress's globals; exported for the tests.

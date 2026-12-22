@@ -47,6 +47,28 @@ describe('cy.proxymail', () => {
     expect(taskTimeout('waitForLink', ['a@b.c'])).toBe(60_000);
     expect(taskTimeout('expectNoEmail', ['a@b.c', { timeout: 45 }])).toBe(75_000);
     expect(taskTimeout('createAddress', [{}])).toBeUndefined();
+    // A coupon waits 10 minutes unless given a timeout.
+    expect(taskTimeout('waitForCode', ['a@b.c', { type: 'coupon' }])).toBe(630_000);
+    expect(taskTimeout('waitForCode', ['a@b.c', { type: 'coupon', timeout: 60 }])).toBe(90_000);
+    expect(taskTimeout('waitForCode', ['a@b.c', { type: 'any' }])).toBe(60_000);
+  });
+
+  it('gives a coupon’s task as long as the client waits for one, and the margin', async () => {
+    vi.useFakeTimers();
+    try {
+      let waited = 0;
+      const fetch = vi.fn(async (url: string) => {
+        const seconds = Number(new URL(url).searchParams.get('timeout'));
+        waited += seconds;
+        vi.setSystemTime(Date.now() + seconds * 1000);
+        return Response.json({ error: 'not_found', message: 'No code arrived at a@b.c within 30 seconds.' }, { status: 404 });
+      });
+      const qa = new ProxyMailQA({ apiKey: 'qa_test', baseUrl: 'https://api.test', fetch: fetch as unknown as typeof globalThis.fetch, run: null });
+      await expect(qa.waitForCode('a@b.c', { type: 'coupon' })).rejects.toMatchObject({ status: 404 });
+      expect(taskTimeout('waitForCode', ['a@b.c', { type: 'coupon' }])).toBe((waited + 30) * 1000);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('adds cy.proxymail when imported in a Cypress support file', async () => {

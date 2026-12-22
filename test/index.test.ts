@@ -87,6 +87,40 @@ describe('ProxyMailQA', () => {
     expect((await qa.checkUnsubscribe('a@mailclub.dev')).passed).toBe(true);
   });
 
+  // The rule for long waits: a coupon or a later email in a series can take
+  // minutes, so it gets up to 10, asked for again from the same since; a code
+  // or link gets one try of 30 seconds.
+  it('waits up to 10 minutes for a coupon, in tries of 30 seconds from the same since, all but the last asked again', async () => {
+    vi.useFakeTimers({ now: Date.parse('2026-12-18T10:00:00Z') });
+    try {
+      const fetch = vi.fn(async (url: string, _init?: RequestInit) => {
+        // Each request holds for as long as it asked to, and finds nothing.
+        vi.setSystemTime(Date.now() + Number(new URL(url).searchParams.get('timeout')) * 1000);
+        const kind = new URL(url).pathname.endsWith('/link') ? 'link' : 'code';
+        return Response.json({ error: 'not_found', message: `No ${kind} arrived at a@mailclub.dev within 30 seconds.` }, { status: 404 });
+      });
+      const qa = new ProxyMailQA({ apiKey: 'qa_test', baseUrl: 'https://api.test', fetch: fetch as unknown as typeof globalThis.fetch, run: 'run-1' });
+      const tries = () => {
+        const calls = fetch.mock.calls.map(([url, init]) => [new URL(url).searchParams, init!.headers as Record<string, string>] as const);
+        expect(new Set(calls.map(([query]) => query.get('since')))).toEqual(new Set(['2026-12-18T09:59:00.000Z']));
+        fetch.mockClear();
+        return calls.map(([query, headers]) => `${query.get('timeout')}${headers['Proxy-Mail-QA-Run-Retry'] ? ' retry' : ''}`);
+      };
+      const tenMinutes = [...Array<string>(19).fill('30 retry'), '30'];
+      const since = new Date('2026-12-18T09:59:00Z');
+      await expect(qa.waitForCode('a@mailclub.dev', { type: 'coupon', since })).rejects.toMatchObject({ status: 404 });
+      expect(tries()).toEqual(tenMinutes);
+      // A sign-in code keeps its one try...
+      await expect(qa.waitForCode('a@mailclub.dev', { since })).rejects.toMatchObject({ status: 404 });
+      expect(tries()).toEqual(['30']);
+      // ...and a later email in a series waits as long as a coupon when given 600.
+      await expect(qa.waitForLink('a@mailclub.dev', { type: 'unsubscribe', since, timeout: 600 })).rejects.toMatchObject({ status: 404 });
+      expect(tries()).toEqual(tenMinutes);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('keeps waiting past 30 seconds by repeating the request', async () => {
     vi.useFakeTimers();
     const timeout = () => Response.json({ error: 'not_found', message: 'No code arrived within 30 seconds.' }, { status: 404 });

@@ -120,7 +120,7 @@ Waits for the ${kind} from the newest email and prints it. Exits 1 with the
 reason when nothing arrives in time.
 
   --type <type>        ${types}
-  --timeout <seconds>  How long to wait (default 30)
+  --timeout <seconds>  How long to wait (default 30${kind === 'code' ? ', or 600 for a coupon' : ''})
   --since <time>       Only email after this time (ISO 8601). Default: the
                        last 15 minutes
   --service <name>     Only email from this service, by name or domain
