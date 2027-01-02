@@ -845,7 +845,9 @@ export interface AddressPatch {
 }
 
 export interface Refusal {
-  reason: 'too_large' | 'address_limit' | 'daily_limit' | 'blocked_site';
+  // monthly_limit, new in 0.19.0: not refused but kept locked, as the Free
+  // account has had its emails for the month.
+  reason: 'too_large' | 'address_limit' | 'daily_limit' | 'blocked_site' | 'monthly_limit';
   first_at: string;
   last_at: string;
   count: number;
@@ -909,7 +911,10 @@ export interface SharedSender {
 // minutes before it or before now when since is ahead of Proxy Mail QA's
 // clock. So since was probably set after the form was sent, or is ahead (the
 // hint says when).
-export type NothingArrivedCase = 'nothing_arrived' | 'no_match' | 'turned_away' | 'already_used' | 'arrived_before_since';
+// locked, new in 0.19.0 (older versions pass the value on): it arrived, but
+// the Free account has had its emails for the month, so it can't be read until
+// the account's owner starts a team.
+export type NothingArrivedCase = 'nothing_arrived' | 'no_match' | 'turned_away' | 'already_used' | 'arrived_before_since' | 'locked';
 
 export interface Variant {
   // What the variant checks, e.g. "An apostrophe".
@@ -979,6 +984,10 @@ export interface EmailCount {
   count: number;
   // The first 50, oldest first.
   emails: EmailSummary[];
+  // New in 0.19.0. Emails kept but locked, so not in count: they came after the
+  // Free account's emails for the month. note says so when there are any.
+  locked?: number;
+  note?: string;
 }
 
 export interface CountOptions {
@@ -1936,13 +1945,14 @@ export class ProxyMailQA {
   }
 
   // The key's project: its mail domains, prefix and limits. addresses says
-  // how many its space has used and may still create (Free: 500 in total and
-  // 50 a day; Team: no limit, so limit is null). Past the 500, createAddress
+  // how many its space has used and may still create (Free: 50 in total and
+  // 10 a day; Team: no limit, so limit is null). Past the 50, createAddress
   // throws ProxyMailQAError with status 402 and code plan_required; past the
-  // day's 50, status 429 and code daily_limit, until midnight UTC.
+  // day's 10, status 429 and code daily_limit, until midnight UTC.
   // From 0.12.0 it also has fill_unknown_fields, standard_fields_off, locked,
   // custom_fields (how many) and multi_step_sites; from 0.13.0, fill_id_fields;
-  // from 0.15.0, areas and spam_checks.
+  // from 0.15.0, areas and spam_checks; from 0.19.0, emails: how many its
+  // space has had this month (Free reads 150; more are kept but locked).
   project() {
     return this.request<ProjectInfo>('GET', '/project');
   }

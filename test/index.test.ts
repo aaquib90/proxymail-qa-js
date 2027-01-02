@@ -949,10 +949,10 @@ describe('the README and the comments', () => {
     for (const claim of claims) expect(claim).toContain('Proxy Mail QA for Chrome 0.9.0 and later');
   });
 
-  // Free's 500 in total answer 402 plan_required, the day's 50 answer 429
+  // Free's 50 in total answer 402 plan_required, the day's 10 answer 429
   // daily_limit (docs/limits.md).
   it("give the day's limit as a 429 daily_limit, never a 402", () => {
-    const limits = blocks.filter((b) => /\b402\b/.test(b) && /\b50 a day\b|\bday's 50\b|\bdaily\b/.test(b));
+    const limits = blocks.filter((b) => /\b402\b/.test(b) && /\b10 a day\b|\bday's 10\b|\bdaily\b/.test(b));
     expect(limits.length).toBeGreaterThanOrEqual(2);
     for (const block of limits) {
       expect(block).toMatch(/\b402\b[^.;]*\bplan_required\b/);

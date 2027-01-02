@@ -163,10 +163,11 @@ const [teen] = await qa.listAddresses({ tags: ['age-gate'], country: 'GB', maxAg
 // its password (needs a key with "Can read saved passwords"); null if none fits.
 const account = await qa.signInAccount({ site: 'staging.example.com', tags: ['verified'] });
 
-// How many addresses this project can still create: Free has 500 in total
-// and 50 a day (limit null on Team). Past the 500, createAddress throws a 402
-// plan_required; past the day's 50, a 429 daily_limit until midnight UTC.
-const { addresses } = await qa.project();
+// How many addresses this project can still create: Free has 50 in total
+// and 10 a day (limit null on Team). Past the 50, createAddress throws a 402
+// plan_required; past the day's 10, a 429 daily_limit until midnight UTC. emails is
+// the same for the month's emails: Free reads 150, and more are kept but locked.
+const { addresses, emails } = await qa.project();
 
 // Testing on localhost? Links to it then pass checkEmail's local-links check.
 await qa.markDevHost('localhost:3000');
